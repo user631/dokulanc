@@ -148,7 +148,7 @@ def inline_schema(model: type[BaseModel]) -> dict:
         if isinstance(node, dict):
             if "$ref" in node:
                 return resolve(defs[node["$ref"].split("/")[-1]])
-            out = {k: resolve(v) for k, v in node.items() if k not in ("title", "default")}
+            out = {k: resolve(v) for k, v in node.items() if k not in ("title", "default", "maxLength")}
             if out.get("type") == "object" and "properties" in out:
                 out["required"] = list(out["properties"])
             return out

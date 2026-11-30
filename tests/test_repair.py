@@ -61,3 +61,13 @@ def test_party_swap_is_detected_from_label_order():
     assert fix_party_swap(fields, lines)
     assert fields["elado_nev"]["ertek"] == "Varga és Társa Bt." and fields["elado_adoszam"]["ertek"] == "10471436-5-38"
     assert not fix_party_swap(fields, lines)
+
+
+def test_repair_finds_item_line_by_name_when_source_line_is_wrong():
+    lines = _lines("Megnevezés | Menny. | Egységár | Nettó ÁFA% | ÁFA Bruttó",
+                   "Domain regisztráció | 12 db | 7 920 | 95 040 279 25 661 120 701")
+    items = [{"megnevezes": "Domain regisztráció", "mennyiseg": "12 db", "egysegar": "7920 Ft",
+              "netto": "9504027925661120701", "afa_kulcs": "27%", "afa": "661120701", "brutto": "70178661120701", "sor": 1}]
+    repaired = repair_invoice_items(items, {l.id: l for l in lines}.get, lines)
+    assert repaired and items[0]["sor"] == 2
+    assert parse_amount(items[0]["netto"]) == 95040 and parse_amount(items[0]["brutto"]) == 120701

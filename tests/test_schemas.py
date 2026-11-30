@@ -31,3 +31,8 @@ def test_empty_result_validates():
     for t, model in SCHEMAS.items():
         model.model_validate(empty_result(t))
         assert scalar_fields(t)
+
+
+def test_inline_schema_omits_max_length():
+    for model in SCHEMAS.values():
+        assert "maxLength" not in json.dumps(inline_schema(model))

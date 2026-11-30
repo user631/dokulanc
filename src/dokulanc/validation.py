@@ -185,7 +185,7 @@ class Validator:
     def _check_szamla(self, doc: Document, fields: dict, parsed: dict, checks: list[Check]):
         net, vat, gross = parsed.get("netto_osszesen"), parsed.get("afa_osszesen"), parsed.get("brutto_osszesen")
         items = fields.get("tetelek") or []
-        for i, old, new in repair_invoice_items(items, doc.line):
+        for i, old, new in repair_invoice_items(items, doc.line, doc.ocr_lines):
             changed = ", ".join(f"{k}: {old[k]} → {new[k]}" for k in new if parse_amount(old[k]) != parse_amount(new[k]))
             checks.append(Check(f"tetelek[{i + 1}]", Check.WARNING,
                                 f"A tétel számai az aritmetikai összefüggések alapján a forrássorból javítva ({changed})."))

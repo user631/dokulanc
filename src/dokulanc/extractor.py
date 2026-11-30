@@ -33,13 +33,15 @@ class OllamaClient:
             return False, f"A(z) {self.model} modell nincs letöltve (ollama pull {self.model})."
         return True, "ok"
 
-    def chat_json(self, messages: list[dict], schema: dict, temperature: float = 0.0, num_ctx: int = 8192) -> dict:
+    def chat_json(self, messages: list[dict], schema: dict, temperature: float = 0.0, num_ctx: int = 8192,
+                  repeat_penalty: float = 1.1) -> dict:
         payload = {
             "model": self.model,
             "messages": messages,
             "format": schema,
             "stream": False,
-            "options": {"temperature": temperature, "num_ctx": num_ctx, "seed": 0, "num_predict": 2500},
+            "options": {"temperature": temperature, "num_ctx": num_ctx, "seed": 0, "num_predict": 2500,
+                        "repeat_penalty": repeat_penalty},
         }
         try:
             r = requests.post(f"{self.url}/api/chat", json=payload, timeout=self.timeout)
@@ -65,7 +67,8 @@ class Extractor:
         for attempt in range(self.retries + 1):
             start = time.perf_counter()
             try:
-                data = self.client.chat_json(messages, schema, temperature=0.0 if attempt == 0 else 0.2)
+                data = self.client.chat_json(messages, schema, temperature=0.0 if attempt == 0 else 0.3,
+                                             repeat_penalty=1.1 if attempt == 0 else 1.3)
                 result = model.model_validate(data)
                 self.last_stats = {"probalkozasok": attempt + 1, "ido": time.perf_counter() - start}
                 return result

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from rapidfuzz import fuzz
+
 from .normalize import format_amount, normalize_words, parse_amount
 
 VAT_RATES = (27, 18, 5, 0)
@@ -70,7 +72,20 @@ def item_consistent(item: dict, rate: float | None, qty: float | None) -> bool:
     return True
 
 
-def repair_invoice_items(items: list[dict], line_lookup) -> list[tuple[int, dict, dict]]:
+def find_item_line(name: str | None, lines, min_score: int = 85):
+    if not name:
+        return None
+    target = normalize_words(name)
+    best, best_score = None, min_score
+    for line in lines:
+        head = normalize_words(line.text.split("|")[0])
+        score = fuzz.ratio(target, head) if head else 0
+        if score >= best_score:
+            best, best_score = line, score
+    return best
+
+
+def repair_invoice_items(items: list[dict], line_lookup, lines=()) -> list[tuple[int, dict, dict]]:
     repaired = []
     for i, item in enumerate(items):
         qty = parse_amount(item.get("mennyiseg"))
@@ -78,17 +93,23 @@ def repair_invoice_items(items: list[dict], line_lookup) -> list[tuple[int, dict
         rate = parse_amount(rate_raw) if "%" in rate_raw or rate_raw.strip().isdigit() else None
         if item_consistent(item, rate, qty):
             continue
-        line = line_lookup(item.get("sor"))
-        if line is None:
+        sols, source = set(), None
+        for line in (line_lookup(item.get("sor")), find_item_line(item.get("megnevezes"), lines)):
+            if line is None:
+                continue
+            sols = candidates(line.text, qty, rate)
+            if sols and len({sol[1:] for sol in sols}) == 1:
+                source = line
+                break
+        if source is None:
             continue
-        sols = candidates(line.text, qty, rate)
-        if len(sols) != 1:
-            continue
-        unit, net, vat, gross, r = sols.pop()
-        new = {
-            "egysegar": format_amount(unit, 0, ""), "netto": format_amount(net, 0, ""), "afa": format_amount(vat, 0, ""),
-            "brutto": format_amount(gross, 0, ""), "afa_kulcs": f"{r:g}%",
-        }
+        units = {sol[0] for sol in sols}
+        _, net, vat, gross, r = next(iter(sols))
+        item["sor"] = source.id
+        new = {"netto": format_amount(net, 0, ""), "afa": format_amount(vat, 0, ""),
+               "brutto": format_amount(gross, 0, ""), "afa_kulcs": f"{r:g}%"}
+        if len(units) == 1:
+            new["egysegar"] = format_amount(units.pop(), 0, "")
         old = {k: item.get(k) for k in new}
         item.update(new)
         repaired.append((i, old, new))
