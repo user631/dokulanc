@@ -17,18 +17,40 @@ class LlmError(RuntimeError):
 
 
 class OllamaClient:
-    def __init__(self, model: str = config.LLM_MODEL, url: str = config.OLLAMA_URL, timeout: int = config.LLM_TIMEOUT):
+    def __init__(self, model: str = config.LLM_MODEL, url: str = config.OLLAMA_URL, timeout: int = config.LLM_TIMEOUT,
+                 disable_thinking: bool = False):
         self.model = model
         self.url = url.rstrip("/")
         self.timeout = timeout
+        self.disable_thinking = disable_thinking
+
+    def _models(self, endpoint: str) -> list[dict]:
+        try:
+            r = requests.get(f"{self.url}/api/{endpoint}", timeout=3)
+            r.raise_for_status()
+            data = r.json()
+            if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+                raise ValueError("hiányzó modellista")
+            if not all(isinstance(item, dict) for item in data["models"]):
+                raise ValueError("érvénytelen modelladat")
+            return data["models"]
+        except (requests.RequestException, ValueError) as e:
+            raise LlmError(f"Az Ollama modellista nem érhető el ({self.url}/api/{endpoint}): {e}") from e
+
+    def list_models(self) -> list[str]:
+        models = self._models("tags")
+        if not all(isinstance(m.get("name"), str) and m["name"] for m in models):
+            raise LlmError("Az Ollama érvénytelen modellnevet adott vissza.")
+        return sorted({m["name"] for m in models})
+
+    def running_models(self) -> list[dict]:
+        return self._models("ps")
 
     def available(self) -> tuple[bool, str]:
         try:
-            r = requests.get(f"{self.url}/api/tags", timeout=10)
-            r.raise_for_status()
-        except requests.RequestException:
-            return False, f"Az Ollama szerver nem érhető el ({self.url})."
-        names = {m["name"] for m in r.json().get("models", [])}
+            names = set(self.list_models())
+        except LlmError as e:
+            return False, str(e)
         if self.model not in names and f"{self.model}:latest" not in names:
             return False, f"A(z) {self.model} modell nincs letöltve (ollama pull {self.model})."
         return True, "ok"
@@ -43,6 +65,8 @@ class OllamaClient:
             "options": {"temperature": temperature, "num_ctx": num_ctx, "seed": 0, "num_predict": 2500,
                         "repeat_penalty": repeat_penalty},
         }
+        if self.disable_thinking:
+            payload["think"] = False
         try:
             r = requests.post(f"{self.url}/api/chat", json=payload, timeout=self.timeout)
             r.raise_for_status()

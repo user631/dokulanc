@@ -12,7 +12,8 @@ from .document import Check
 def _pipeline(args):
     from .pipeline import Pipeline
     return Pipeline(ocr_engine=args.ocr, llm_model=args.model, use_llm=not args.no_llm,
-                    llm_fallback=not args.no_fallback, use_profiles=not args.no_profiles)
+                    llm_fallback=not args.no_fallback, use_profiles=not args.no_profiles,
+                    rapidocr_backend=args.rapidocr_backend)
 
 
 def cmd_process(args):
@@ -68,7 +69,7 @@ def cmd_ocr(args):
     from .ocr import get_engine
     from .pipeline import iter_inputs
     from .preprocess import load_image, normalize_document
-    engine = get_engine(args.ocr)
+    engine = get_engine(args.ocr, args.rapidocr_backend)
     for p in iter_inputs(args.inputs):
         img, _ = normalize_document(load_image(p))
         print(f"=== {p.name} ({engine.name}, profil: {args.profile}) ===")
@@ -96,7 +97,8 @@ def cmd_status(args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="dokulanc", description="Többmodelles dokumentumfeldolgozó lánc")
-    ap.add_argument("--ocr", default="easyocr", choices=["easyocr", "tesseract"])
+    ap.add_argument("--ocr", default="easyocr", choices=["easyocr", "rapidocr", "tesseract"])
+    ap.add_argument("--rapidocr-backend", default="onnxruntime", choices=["onnxruntime", "openvino"])
     ap.add_argument("--model", default=config.LLM_MODEL, help="Ollama modell neve")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("process", help="Teljes lánc futtatása fájlokon vagy mappán")

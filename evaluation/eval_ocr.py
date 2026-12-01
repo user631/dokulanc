@@ -20,6 +20,7 @@ def main():
     ap = argparse.ArgumentParser(description="M2 kiértékelése: OCR-motorok és előfeldolgozási profilok összevetése")
     ap.add_argument("-n", type=int, default=12, help="Dokumentum típusonként")
     ap.add_argument("--engines", nargs="+", default=["easyocr", "tesseract"])
+    ap.add_argument("--rapidocr-backend", choices=["onnxruntime", "openvino"], default="onnxruntime")
     ap.add_argument("--plot-only", action="store_true", help="Csak az ábra újrarajzolása a mentett eredményekből")
     args = ap.parse_args()
     if args.plot_only:
@@ -34,7 +35,7 @@ def main():
     rows = []
     for engine_name in args.engines:
         try:
-            engine = get_engine(engine_name)
+            engine = get_engine(engine_name, args.rapidocr_backend)
         except Exception as e:
             print(f"{engine_name} kihagyva: {e}")
             continue

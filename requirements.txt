@@ -1,6 +1,9 @@
 torch
 torchvision
 easyocr
+rapidocr>=3.10,<4
+onnxruntime
+openvino
 pytesseract
 opencv-python-headless
 pymupdf

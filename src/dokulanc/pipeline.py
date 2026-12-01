@@ -25,14 +25,17 @@ def timed(doc: Document, step: str):
 class Pipeline:
     def __init__(self, classifier_path: str | Path = config.CLASSIFIER_PATH, ocr_engine: str = "easyocr",
                  llm_model: str = config.LLM_MODEL, use_llm: bool = True, llm_fallback: bool = True,
-                 threshold: float = config.CLASSIFIER_THRESHOLD, use_profiles: bool = True):
+                 threshold: float = config.CLASSIFIER_THRESHOLD, use_profiles: bool = True,
+                 rapidocr_backend: str = "onnxruntime", disable_thinking: bool = False):
         self.classifier_path = Path(classifier_path)
         self.ocr_name = ocr_engine
+        self.rapidocr_backend = rapidocr_backend
         self.use_llm = use_llm
         self.llm_fallback = llm_fallback
         self.threshold = threshold
         self.use_profiles = use_profiles
         self.llm_model = llm_model
+        self.disable_thinking = disable_thinking
         self._classifier = None
         self._ocr = None
         self._extractor = None
@@ -49,13 +52,13 @@ class Pipeline:
     def ocr(self):
         if self._ocr is None:
             from .ocr import get_engine
-            self._ocr = get_engine(self.ocr_name)
+            self._ocr = get_engine(self.ocr_name, self.rapidocr_backend)
         return self._ocr
 
     @property
     def extractor(self) -> Extractor:
         if self._extractor is None:
-            self._extractor = Extractor(OllamaClient(self.llm_model))
+            self._extractor = Extractor(OllamaClient(self.llm_model, disable_thinking=self.disable_thinking))
         return self._extractor
 
     @property

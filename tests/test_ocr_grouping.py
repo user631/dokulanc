@@ -1,3 +1,8 @@
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
 from dokulanc.ocr import Segment, group_lines
 
 
@@ -37,3 +42,39 @@ def test_table_rows_are_not_split_into_columns():
     prices = [Segment(t, 400, 20 + 30 * i, 460, 40 + 30 * i, 1.0) for i, t in enumerate(["329", "549", "899", "499", "1899"])]
     texts = [l.text for l in group_lines(names + prices)]
     assert texts[0] == "TEJ | 329" and len(texts) == 5
+
+
+@pytest.mark.parametrize("backend", ["onnxruntime", "openvino"])
+def test_rapidocr_backend_and_result_conversion(monkeypatch, backend):
+    import rapidocr
+    from dokulanc.ocr import RapidOcrEngine
+
+    def create_reader(*, params):
+        assert params["Rec.lang_type"] == "hu"
+        assert {params[f"{stage}.engine_type"].value for stage in ("Det", "Cls", "Rec")} == {backend}
+        return lambda img: SimpleNamespace(
+            boxes=np.array([[[20, 10], [80, 10], [80, 30], [20, 30]]]),
+            txts=("Számla",), scores=(0.9,),
+        )
+
+    monkeypatch.setattr(rapidocr, "RapidOCR", create_reader)
+    monkeypatch.setattr("dokulanc.ocr.apply_profile", lambda img, profile: (img, 2.0))
+    lines = RapidOcrEngine(backend).read(np.zeros((40, 100), dtype=np.uint8))
+    assert lines[0].text == "Számla"
+    assert lines[0].bbox == (10, 5, 40, 15)
+    assert lines[0].confidence == 0.9
+
+
+def test_rapidocr_empty_and_malformed_output(monkeypatch):
+    import rapidocr
+    from dokulanc.ocr import RapidOcrEngine
+
+    responses = iter([
+        SimpleNamespace(boxes=None, txts=None, scores=None),
+        SimpleNamespace(boxes=np.zeros((1, 4, 2)), txts=(), scores=()),
+    ])
+    monkeypatch.setattr(rapidocr, "RapidOCR", lambda **kwargs: lambda img: next(responses))
+    engine = RapidOcrEngine()
+    assert engine.segments(np.zeros((2, 2))) == []
+    with pytest.raises(RuntimeError, match="RapidOCR"):
+        engine.segments(np.zeros((2, 2)))
