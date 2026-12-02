@@ -80,6 +80,14 @@ def test_ocr_letter_o_in_iban_is_fixed_with_warning(validator):
     assert bank and bank[0].level == Check.WARNING
 
 
+def test_stray_symbol_around_tax_number_is_stripped(validator):
+    tax = ids.generate_tax_number(random.Random(5))
+    fields = {"adoszam": {"ertek": f"*{tax}.", "sor": None}}
+    _, checks = validator.validate(make_doc("nyugta", fields, []))
+    tax_checks = [c for c in checks if c.field == "adoszam"]
+    assert tax_checks and all(c.level == Check.WARNING for c in tax_checks)
+
+
 def test_poor_image_quality_warning(validator):
     lines = [OcrLine(i, f"sor {i}", (0, 10 * i, 10, 10 * i + 8), 0.3) for i in range(1, 6)]
     _, checks = validator.validate(make_doc("level", {"targy": {"ertek": "sor 1", "sor": 1}}, lines))

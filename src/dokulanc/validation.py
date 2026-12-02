@@ -285,7 +285,7 @@ OCR_DIGIT_MAP = str.maketrans({"O": "0", "o": "0", "Q": "0", "I": "1", "l": "1",
 
 
 def ocr_fix(value: str, keep_prefix: int = 0) -> str:
-    v = str(value)
+    v = re.sub(r"^[^0-9A-Za-z]+|[^0-9A-Za-z]+$", "", str(value))
     return v[:keep_prefix] + v[keep_prefix:].translate(OCR_DIGIT_MAP)
 
 
