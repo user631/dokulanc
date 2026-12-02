@@ -1,7 +1,9 @@
-import hashlib
 import json
+import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -13,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dokulanc import config
 from dokulanc.config import CLASS_LABELS
 from dokulanc.document import Check
+from dokulanc.extractor import LlmError, OllamaClient
 from dokulanc.pipeline import Pipeline
 from dokulanc.preprocess import IMAGE_EXTS, decode_bytes
 from dokulanc.report import summary_row
@@ -31,10 +34,62 @@ STEP_LABELS = {
 
 
 @st.cache_resource(show_spinner="Modellek betöltése…")
-def get_pipeline(ocr: str, model: str, fallback: bool, profiles: bool, threshold: float) -> Pipeline:
-    pipe = Pipeline(ocr_engine=ocr, llm_model=model, llm_fallback=fallback, use_profiles=profiles, threshold=threshold)
-    pipe.warmup()
-    return pipe
+def get_pipeline(ocr: str, model: str | None, fallback: bool, profiles: bool, threshold: float,
+                 rapidocr_backend: str, disable_thinking: bool) -> Pipeline:
+    return Pipeline(ocr_engine=ocr, llm_model=model or config.LLM_MODEL, use_llm=model is not None,
+                    llm_fallback=fallback, use_profiles=profiles, threshold=threshold, rapidocr_backend=rapidocr_backend,
+                    disable_thinking=disable_thinking)
+
+
+def gpu_memory() -> tuple[list[tuple[str, float, float]], str | None]:
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2, check=True,
+        )
+        rows = []
+        for line in result.stdout.splitlines():
+            name, used, total = line.rsplit(",", 2)
+            rows.append((name.strip(), float(used), float(total)))
+        if not rows:
+            raise ValueError("nem érkezett GPU-adat")
+        return rows, None
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return [], str(e)
+
+
+def show_resource_status(slot, client: OllamaClient, model: str):
+    with slot.container():
+        gpus, error = gpu_memory()
+        if error:
+            st.caption(f"Helyi GPU-memória nem érhető el: {error}")
+        for name, used, total in gpus:
+            st.write(f"VRAM ({name}): {used / 1024:.2f} / {total / 1024:.2f} GiB")
+        try:
+            running = client.running_models()
+        except LlmError as e:
+            st.caption(f"Ollama memóriaállapot nem érhető el: {e}")
+            return
+        selected = next((m for m in running if m.get("name") == model or m.get("model") == model), None)
+        if selected is None:
+            st.caption("A kiválasztott Ollama-modell jelenleg nincs betöltve.")
+            return
+        size, vram, context = selected.get("size"), selected.get("size_vram"), selected.get("context_length")
+        if isinstance(size, (int, float)) and isinstance(vram, (int, float)) and size > 0 and vram >= 0:
+            st.write(f"Ollama memória: {vram / 1024**3:.2f} / {size / 1024**3:.2f} GiB VRAM-on")
+            if vram < size:
+                st.warning("Az Ollama adatai szerint a modell/környezet nem teljesen VRAM-ban van; "
+                           "a fennmaradó rész rendszermemóriát használhat. A feldolgozás folytatódik.")
+        else:
+            st.caption("Az Ollama nem közölt modellmemória-adatot.")
+        if isinstance(context, int) and context > 0:
+            st.write(f"Betöltött kontextus: {context:,} token".replace(",", " "))
+        else:
+            st.caption("Az Ollama nem közölt kontextusméretet.")
+
+
+def process_upload(pipe: Pipeline, name: str, data: bytes):
+    return pipe.process_image(decode_bytes(data, name), name)
 
 
 def to_rgb(img: np.ndarray) -> np.ndarray:
@@ -167,19 +222,41 @@ def main():
     st.caption("Fotózott vagy szkennelt dokumentumok feldolgozása: típusfelismerés → OCR → LLM-alapú adatkinyerés → ellenőrzés")
     with st.sidebar:
         st.header("Beállítások")
-        ocr = st.selectbox("OCR-motor (M2)", ["easyocr", "tesseract"])
-        model = st.text_input("LLM (M3, Ollama)", config.LLM_MODEL)
+        ocr = st.selectbox("OCR-motor (M2)", ["easyocr", "rapidocr", "tesseract"])
+        rapidocr_backend = "onnxruntime"
+        if ocr == "rapidocr":
+            rapidocr_backend = st.selectbox("RapidOCR backend", ["onnxruntime", "openvino"])
+        client = OllamaClient()
+        try:
+            models = client.list_models()
+            model_error = None
+        except LlmError as e:
+            models, model_error = [], str(e)
+        default = config.LLM_MODEL if config.LLM_MODEL in models else f"{config.LLM_MODEL}:latest"
+        model = st.selectbox("LLM (M3, Ollama)", models, index=models.index(default) if default in models else 0,
+                             placeholder="Nincs elérhető modell")
+        disable_thinking = st.checkbox(
+            "Gondolkodás kikapcsolása",
+            help="A támogatás modellenként eltér. Egyes modellek nem tudják teljesen kikapcsolni a gondolkodást.",
+        )
+        if model_error:
+            st.error(model_error)
+        elif not models:
+            st.warning("Nincs letöltött Ollama-modell. Tölts le egy modellt, majd frissítsd az állapotot.")
+        st.button("Állapot és modellista frissítése")
         fallback = st.toggle("LLM-visszacsatolás bizonytalan típusnál", True)
         profiles = st.toggle("Típusfüggő OCR-előfeldolgozás", True)
         threshold = st.slider("M1 bizonytalansági küszöb", 0.3, 0.95, config.CLASSIFIER_THRESHOLD, 0.05)
-        pipe = get_pipeline(ocr, model, fallback, profiles, threshold)
         st.divider()
         st.subheader("Állapot")
         import torch
-        st.write(("✅ GPU: " + torch.cuda.get_device_name(0)) if torch.cuda.is_available() else "⚠️ Nincs GPU, CPU-n fut")
+        st.write(("✅ PyTorch GPU: " + torch.cuda.get_device_name(0)) if torch.cuda.is_available()
+                 else "⚠️ A PyTorch CPU-n fut")
         st.write("✅ M1 modell betanítva" if config.CLASSIFIER_PATH.exists() else "❌ Nincs M1 modell")
-        ok, msg = pipe.llm_status()
-        st.write(f"✅ LLM: {model}" if ok else f"❌ {msg}")
+        st.write(f"✅ LLM: {model}" if model else "⚠️ Nincs kiválasztott LLM; adatkinyerés nem lesz.")
+        st.caption("A GPU-adatok a helyi gépre, az Ollama-adatok a beállított szerverre vonatkoznak.")
+        resource_slot = st.empty()
+        show_resource_status(resource_slot, client, model or config.LLM_MODEL)
 
     uploads = st.file_uploader("Dokumentum(ok) feltöltése", type=[e.strip(".") for e in IMAGE_EXTS] + ["pdf"],
                                accept_multiple_files=True)
@@ -189,16 +266,26 @@ def main():
     inputs += [(p.name, p.read_bytes()) for p in samples if p.name in chosen]
     if not inputs:
         st.info("Tölts fel egy képet vagy PDF-et, vagy válassz a mintákból.")
+    if st.button("Feldolgozás indítása", type="primary", disabled=not inputs):
+        pipe = get_pipeline(ocr, model, fallback, profiles, threshold, rapidocr_backend, disable_thinking)
+        docs = []
+        st.session_state["completed_documents"] = docs
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            for index, (name, data) in enumerate(inputs, 1):
+                with st.spinner(f"Feldolgozás ({index}/{len(inputs)}): {name}"):
+                    future = executor.submit(process_upload, pipe, name, data)
+                    while not wait([future], timeout=2).done:
+                        show_resource_status(resource_slot, client, model or config.LLM_MODEL)
+                    try:
+                        docs.append((uuid4().hex, future.result()))
+                    except Exception as e:
+                        st.error(f"A(z) {name} feldolgozása sikertelen.")
+                        st.exception(e)
+                    show_resource_status(resource_slot, client, model or config.LLM_MODEL)
+    docs = st.session_state.get("completed_documents", [])
+    if not docs:
         return
-    results = st.session_state.setdefault("results", {})
-    settings = f"{ocr}|{model}|{fallback}|{profiles}|{threshold}"
-    docs = []
-    for name, data in inputs:
-        key = hashlib.md5(data + settings.encode()).hexdigest()
-        if key not in results:
-            with st.spinner(f"Feldolgozás: {name}"):
-                results[key] = pipe.process_image(decode_bytes(data, name), name)
-        docs.append((key, results[key]))
+    st.caption("Az alábbiak a legutóbbi indítás eredményei; az új kiválasztások és beállítások csak új indításkor érvényesek.")
     if len(docs) > 1:
         st.subheader("Összesítés")
         st.dataframe(pd.DataFrame([summary_row(d) for _, d in docs]), hide_index=True, width="stretch")

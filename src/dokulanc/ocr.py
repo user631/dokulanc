@@ -155,6 +155,37 @@ class EasyOcrEngine(OcrEngine):
         return out
 
 
+class RapidOcrEngine(OcrEngine):
+    name = "rapidocr"
+
+    def __init__(self, backend: str = "onnxruntime"):
+        from rapidocr import EngineType, RapidOCR
+        engines = {"onnxruntime": EngineType.ONNXRUNTIME, "openvino": EngineType.OPENVINO}
+        if backend not in engines:
+            raise ValueError(f"Ismeretlen RapidOCR backend: {backend}")
+        self.name = f"rapidocr ({backend})"
+        self.reader = RapidOCR(params={
+            "Rec.lang_type": "hu",
+            "Det.engine_type": engines[backend],
+            "Cls.engine_type": engines[backend],
+            "Rec.engine_type": engines[backend],
+        })
+
+    def segments(self, gray: np.ndarray) -> list[Segment]:
+        result = self.reader(gray)
+        if result.boxes is None:
+            return []
+        if result.txts is None or result.scores is None or not (
+            len(result.boxes) == len(result.txts) == len(result.scores)
+        ):
+            raise RuntimeError("A RapidOCR hiányos vagy eltérő méretű eredményeket adott vissza.")
+        out = []
+        for pts, text, conf in zip(result.boxes, result.txts, result.scores):
+            xs, ys = pts[:, 0], pts[:, 1]
+            out.append(Segment(text, float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()), float(conf)))
+        return out
+
+
 class TesseractEngine(OcrEngine):
     name = "tesseract"
 
@@ -185,12 +216,15 @@ class TesseractEngine(OcrEngine):
 _ENGINES: dict[str, OcrEngine] = {}
 
 
-def get_engine(name: str = "easyocr") -> OcrEngine:
-    if name not in _ENGINES:
+def get_engine(name: str = "easyocr", rapidocr_backend: str = "onnxruntime") -> OcrEngine:
+    key = f"{name}:{rapidocr_backend}" if name == "rapidocr" else name
+    if key not in _ENGINES:
         if name == "easyocr":
-            _ENGINES[name] = EasyOcrEngine()
+            _ENGINES[key] = EasyOcrEngine()
+        elif name == "rapidocr":
+            _ENGINES[key] = RapidOcrEngine(rapidocr_backend)
         elif name == "tesseract":
-            _ENGINES[name] = TesseractEngine()
+            _ENGINES[key] = TesseractEngine()
         else:
             raise ValueError(f"Ismeretlen OCR-motor: {name}")
-    return _ENGINES[name]
+    return _ENGINES[key]
